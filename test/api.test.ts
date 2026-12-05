@@ -2,7 +2,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { client, signedUp, freshDb } from './helpers.ts';
-import { snapshot } from '../src/api.ts';
+import { snapshot, handleApi } from '../src/api.ts';
 import type { Db } from '../src/api.ts';
 
 let db: Db;
@@ -220,4 +220,89 @@ test('snapshot contains everything needed to restore, but no sessions', async ()
   assert.equal(snap.version, 3);
   assert.deepEqual([snap.users.length, snap.buckets.length, snap.expenses.length], [1, 12, 1]);
   assert.equal('sessions' in snap, false);
+});
+
+describe('access tokens', () => {
+  /** A program using an access token: no cookies, just `Authorization: Bearer …`. */
+  const withToken = (token: string) => async (method: string, url: string, body?: unknown) => {
+    const res = await handleApi(new Request(`http://localhost${url}`, {
+      method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), db, { admins: 'admin@example.test' });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+
+  test('a token reads data and changes expenses and budgets, nothing else', async () => {
+    const ana = await signedUp(db, 'admin@example.test'); // an admin email: a token still isn't admin
+    const created = await ana('POST', '/api/tokens', { name: 'Claude Code' });
+    assert.equal(created.status, 200);
+    assert.match(created.body.token, /^bdg_[0-9a-f]{64}$/);
+    const prog = withToken(created.body.token);
+
+    assert.equal((await prog('GET', '/api/me')).body.isAdmin, false);
+    const groceries = (await prog('GET', '/api/data')).body.buckets[0].id;
+    const e = await prog('POST', '/api/expenses', { amount: 9.5, date: '2026-03-04', bucketId: groceries, note: 'via token' });
+    assert.equal(e.status, 200);
+    assert.equal((await prog('PUT', `/api/expenses/${e.body.id}`, { amount: 10 })).status, 200);
+    assert.equal((await prog('PUT', '/api/budgets', { month: '2026-03', items: [{ bucketId: groceries, amount: 400 }] })).status, 200);
+    assert.equal((await prog('DELETE', `/api/expenses/${e.body.id}`)).status, 200);
+
+    for (const [method, url, body] of [
+      ['PUT', '/api/me', { name: 'Hacked' }], ['POST', '/api/account/delete', { confirm: 'DELETE', password: 'secret123' }],
+      ['GET', '/api/tokens'], ['POST', '/api/tokens', { name: 'another' }], ['GET', '/api/admin/users'],
+      ['GET', '/api/export.csv'], ['POST', '/api/buckets', { name: 'x' }], ['POST', '/api/expenses/import', { rows: [] }],
+    ] as [string, string, unknown?][]) {
+      assert.equal((await prog(method, url, body)).status, 403, `${method} ${url}`);
+    }
+  });
+
+  test('only a hash is stored, and the list never shows the token', async () => {
+    const ana = await signedUp(db, 'ana@example.test');
+    const { token, id } = (await ana('POST', '/api/tokens', { name: 'Laptop' })).body;
+    const row = await db.get<{ token_hash: string }>('SELECT token_hash FROM api_tokens WHERE id = ?', id);
+    assert.notEqual(row!.token_hash, token);
+    assert.match(row!.token_hash, /^[0-9a-f]{64}$/);
+    const list = (await ana('GET', '/api/tokens')).body;
+    assert.deepEqual(list.map((t: any) => [t.name, 'token' in t]), [['Laptop', false]]);
+    assert.equal(list[0].lastUsedAt, null);
+    await withToken(token)('GET', '/api/me');
+    assert.notEqual((await ana('GET', '/api/tokens')).body[0].lastUsedAt, null);
+  });
+
+  test('revoking, a password change and deleting the account end a token', async () => {
+    const ana = await signedUp(db, 'ana@example.test');
+    const t1 = (await ana('POST', '/api/tokens', { name: 'one' })).body;
+    assert.equal((await ana('DELETE', `/api/tokens/${t1.id}`)).status, 200);
+    assert.equal((await withToken(t1.token)('GET', '/api/data')).status, 401);
+    assert.equal((await ana('DELETE', `/api/tokens/${t1.id}`)).status, 404);
+
+    const t2 = (await ana('POST', '/api/tokens', { name: 'two' })).body;
+    await ana('PUT', '/api/me', { currentPassword: 'secret123', newPassword: 'newpass123' });
+    assert.equal((await withToken(t2.token)('GET', '/api/data')).status, 401);
+
+    const t3 = (await ana('POST', '/api/tokens', { name: 'three' })).body;
+    await ana('POST', '/api/account/delete', { confirm: 'DELETE', password: 'newpass123' });
+    assert.equal((await withToken(t3.token)('GET', '/api/data')).status, 401);
+  });
+
+  test("tokens belong to one account: other people's data and tokens are out of reach", async () => {
+    const ana = await signedUp(db, 'ana@example.test');
+    const bob = await signedUp(db, 'bob@example.test', 'secret123', { ip: '10.0.0.2' });
+    const anaToken = (await ana('POST', '/api/tokens', { name: 'ana' })).body;
+    const bobExpense = (await bob('POST', '/api/expenses', { amount: 5, date: '2026-03-04', bucketId: (await bob('GET', '/api/data')).body.buckets[0].id })).body;
+    const prog = withToken(anaToken.token);
+    assert.equal((await prog('GET', '/api/data')).body.user.email, 'ana@example.test');
+    assert.equal((await prog('DELETE', `/api/expenses/${bobExpense.id}`)).status, 404);
+    assert.equal((await bob('DELETE', `/api/tokens/${anaToken.id}`)).status, 404);
+  });
+
+  test('bad tokens and limits', async () => {
+    const ana = await signedUp(db, 'ana@example.test');
+    assert.equal((await withToken('bdg_' + '0'.repeat(64))('GET', '/api/data')).status, 401);
+    assert.equal((await withToken('not-a-token')('GET', '/api/data')).status, 401);
+    assert.equal((await ana('POST', '/api/tokens', { name: '  ' })).status, 400);
+    for (let i = 0; i < 20; i++) assert.equal((await ana('POST', '/api/tokens', { name: `t${i}` })).status, 200);
+    assert.equal((await ana('POST', '/api/tokens', { name: 'one too many' })).status, 400);
+  });
 });

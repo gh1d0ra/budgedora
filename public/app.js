@@ -816,7 +816,57 @@
     f.currency.value = state.user.currency;
     $('#adminCard').hidden = !state.user.isAdmin;
     if (state.user.isAdmin) renderAdmin();
+    renderTokens();
   }
+
+  // ---------- access tokens (for the MCP server and other programs) ----------
+  const mcpUrl = `${location.origin}/mcp`;
+  $('#mcpUrl').textContent = mcpUrl;
+  async function renderTokens() {
+    try {
+      const tokens = await api('GET', '/api/tokens');
+      $('#tokenTable').innerHTML = tokens.length
+        ? `<thead><tr><th>Name</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>${tokens.map((t) => `
+          <tr data-id="${t.id}" data-name="${esc(t.name)}">
+            <td><b>${esc(t.name)}</b></td>
+            <td>${fmtDate(S.ymd(new Date(t.createdAt)))}</td>
+            <td>${t.lastUsedAt ? fmtDate(S.ymd(new Date(t.lastUsedAt))) : 'Never'}</td>
+            <td class="acts-cell"><button class="btn small-btn" data-revoke>Revoke</button></td>
+          </tr>`).join('')}</tbody>`
+        : '<tbody><tr><td class="muted small">No tokens yet.</td></tr></tbody>';
+    } catch (err) { $('#tokenTable').innerHTML = `<tbody><tr><td class="error">${esc(err.message)}</td></tr></tbody>`; }
+  }
+  $('#tokenForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const t = await api('POST', '/api/tokens', { name: f.name.value });
+      f.reset();
+      const command = `claude mcp add --transport http budgedora ${mcpUrl} --header "Authorization: Bearer ${t.token}"`;
+      const box = $('#newTokenBox');
+      box.hidden = false;
+      box.innerHTML = `<p>Your new token <b>${esc(t.name)}</b>. Copy it now: it won't be shown again.</p>
+        <div class="row gap"><input readonly value="${esc(t.token)}" id="newTokenInput"><button class="btn primary" type="button" data-copy="${esc(t.token)}">Copy</button></div>
+        <p class="muted small">To use it from Claude Code, run:</p>
+        <div class="row gap"><input readonly value="${esc(command)}"><button class="btn" type="button" data-copy="${esc(command)}">Copy</button></div>`;
+      renderTokens();
+    } catch (err) { toast(err.message); }
+  });
+  $('#newTokenBox').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-copy]'); if (!btn) return;
+    try { await navigator.clipboard.writeText(btn.dataset.copy); toast('Copied'); } catch { btn.previousElementSibling.select(); }
+  });
+  $('#tokenTable').addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-revoke]')) return;
+    const tr = e.target.closest('tr');
+    if (!confirm(`Revoke “${tr.dataset.name}”? Programs using it will stop working.`)) return;
+    try {
+      await api('DELETE', `/api/tokens/${tr.dataset.id}`);
+      $('#newTokenBox').hidden = true;
+      toast('Token revoked');
+      renderTokens();
+    } catch (err) { toast(err.message); }
+  });
 
   // ---------- admin: family accounts ----------
   async function renderAdmin() {

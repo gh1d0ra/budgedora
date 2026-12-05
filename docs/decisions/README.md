@@ -12,3 +12,4 @@ Short notes on the choices that shape Budgedora: the context, the decision, and 
 | [0006](0006-public-demo-accounts.md) | A public demo: a private, throw-away account per visitor |
 | [0007](0007-openapi-contract.md) | The API contract lives in OpenAPI; types and tests are derived from it |
 | [0008](0008-gradual-releases.md) | Gradual releases with smoke tests, a canary and automatic rollback |
+| [0009](0009-remote-mcp-with-access-tokens.md) | A remote MCP server at /mcp, signed in with personal access tokens |

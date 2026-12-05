@@ -3,12 +3,13 @@
   "info": {
     "title": "Budgedora API",
     "version": "1.4.0",
-    "description": "The JSON API behind Budgedora. The same code (src/api.ts) runs on Cloudflare Workers with D1 and on Node with SQLite. Types in src/api-types.ts are generated from this file (npm run api:types), and test/contract.test.ts checks every response against it.\n\nState-changing requests must send Content-Type: application/json (a CSRF guard). Amounts are in the account's currency units (e.g. dollars), with two decimals."
+    "description": "The JSON API behind Budgedora. The same code (src/api.ts) runs on Cloudflare Workers with D1 and on Node with SQLite. Types in src/api-types.ts are generated from this file (npm run api:types), and test/contract.test.ts checks every response against it.\n\nState-changing requests must send Content-Type: application/json (a CSRF guard). Amounts are in the account's currency units (e.g. dollars), with two decimals.\n\nPrograms can send an access token instead of the session cookie (Authorization: Bearer bdg_…, created in Settings). A token works only for the operations that list `token` under security: reading data and changing expenses and budgets. Any other operation answers 403 to a token."
   },
   "servers": [{ "url": "https://budgedora.igorrash.workers.dev" }, { "url": "http://localhost:3000" }],
   "components": {
     "securitySchemes": {
-      "session": { "type": "apiKey", "in": "cookie", "name": "sid", "description": "Set by sign-up, sign-in, reset and demo. HttpOnly, SameSite=Lax." }
+      "session": { "type": "apiKey", "in": "cookie", "name": "sid", "description": "Set by sign-up, sign-in, reset and demo. HttpOnly, SameSite=Lax." },
+      "token": { "type": "http", "scheme": "bearer", "description": "A personal access token, bdg_ followed by 64 hex characters, created with POST /api/tokens. Revoked when the password changes." }
     },
     "schemas": {
       "Error": {
@@ -88,6 +89,20 @@
           "name": { "type": "string" }, "icon": { "type": "string" }, "color": { "type": "string" },
           "monthlyBudget": { "type": ["number", "string", "null"] }, "archived": { "type": "boolean" }
         }
+      },
+      "AccessToken": {
+        "type": "object", "required": ["id", "name", "createdAt", "lastUsedAt"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer" }, "name": { "type": "string" }, "createdAt": { "type": "string" },
+          "lastUsedAt": { "type": ["string", "null"], "description": "ISO time, accurate to the hour" }
+        }
+      },
+      "NewAccessToken": {
+        "type": "object", "required": ["id", "name", "createdAt", "lastUsedAt", "token"], "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer" }, "name": { "type": "string" }, "createdAt": { "type": "string" }, "lastUsedAt": { "type": "null" },
+          "token": { "type": "string", "pattern": "^bdg_[0-9a-f]{64}$", "description": "Shown only in this response; only a hash is stored" }
+        }
       }
     },
     "responses": {
@@ -148,7 +163,7 @@
       }
     },
     "/api/me": {
-      "get": { "operationId": "me", "summary": "The signed-in user", "tags": ["Accounts"], "responses": { "200": { "description": "The user", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } }, "401": { "$ref": "#/components/responses/Error" } } },
+      "get": { "operationId": "me", "summary": "The signed-in user", "security": [{ "session": [] }, { "token": [] }], "tags": ["Accounts"], "responses": { "200": { "description": "The user", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } } }, "401": { "$ref": "#/components/responses/Error" } } },
       "put": {
         "operationId": "updateMe", "summary": "Change name, currency or password (signs out other devices)", "tags": ["Accounts"],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "currency": { "type": "string" }, "currentPassword": { "type": "string" }, "newPassword": { "type": "string" } } } } } },
@@ -162,12 +177,24 @@
         "responses": { "200": { "$ref": "#/components/responses/Ok" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" } }
       }
     },
+    "/api/tokens": {
+      "get": { "operationId": "listTokens", "summary": "Your access tokens (names and dates, never the tokens themselves)", "tags": ["Accounts"], "responses": { "200": { "description": "The tokens", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/AccessToken" } } } } }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" } } },
+      "post": {
+        "operationId": "createToken", "summary": "Create an access token for a program such as the MCP server. The token is in this response only", "tags": ["Accounts"],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string", "maxLength": 60 } } } } } },
+        "responses": { "200": { "description": "The new token", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewAccessToken" } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/api/tokens/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/id" }],
+      "delete": { "operationId": "revokeToken", "summary": "Revoke an access token", "tags": ["Accounts"], "responses": { "200": { "description": "Revoked", "content": { "application/json": { "schema": { "type": "object", "required": ["deleted"], "additionalProperties": false, "properties": { "deleted": { "const": true } } } } } }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } } }
+    },
     "/api/data": {
-      "get": { "operationId": "getData", "summary": "Everything the app needs: user, buckets, expenses and month plans", "tags": ["Data"], "responses": { "200": { "description": "All of the user's data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Data" } } } }, "401": { "$ref": "#/components/responses/Error" } } }
+      "get": { "operationId": "getData", "summary": "Everything the app needs: user, buckets, expenses and month plans", "security": [{ "session": [] }, { "token": [] }], "tags": ["Data"], "responses": { "200": { "description": "All of the user's data", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Data" } } } }, "401": { "$ref": "#/components/responses/Error" } } }
     },
     "/api/budgets": {
       "put": {
-        "operationId": "setMonthPlan", "summary": "Set (or clear with null) the expected amount per bucket for one month", "tags": ["Data"],
+        "operationId": "setMonthPlan", "summary": "Set (or clear with null) the expected amount per bucket for one month", "security": [{ "session": [] }, { "token": [] }], "tags": ["Data"],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["month", "items"], "properties": { "month": { "$ref": "#/components/schemas/Month" }, "items": { "type": "array", "items": { "type": "object", "required": ["bucketId"], "properties": { "bucketId": { "type": "integer" }, "amount": { "type": ["number", "string", "null"] } } } } } } } } },
         "responses": { "200": { "description": "That month's plan", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Budget" } } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" } }
       }
@@ -206,7 +233,7 @@
     },
     "/api/expenses": {
       "post": {
-        "operationId": "createExpense", "summary": "Add an expense", "tags": ["Expenses"],
+        "operationId": "createExpense", "summary": "Add an expense", "security": [{ "session": [] }, { "token": [] }], "tags": ["Expenses"],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NewExpense" } } } },
         "responses": { "200": { "description": "The new expense", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Expense" } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" } }
       }
@@ -221,12 +248,12 @@
     "/api/expenses/{id}": {
       "parameters": [{ "$ref": "#/components/parameters/id" }],
       "put": {
-        "operationId": "updateExpense", "summary": "Change an expense", "tags": ["Expenses"],
+        "operationId": "updateExpense", "summary": "Change an expense", "security": [{ "session": [] }, { "token": [] }], "tags": ["Expenses"],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExpenseChanges" } } } },
         "responses": { "200": { "description": "The expense", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Expense" } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
       },
       "delete": {
-        "operationId": "deleteExpense", "summary": "Delete an expense", "tags": ["Expenses"],
+        "operationId": "deleteExpense", "summary": "Delete an expense", "security": [{ "session": [] }, { "token": [] }], "tags": ["Expenses"],
         "responses": { "200": { "description": "Deleted", "content": { "application/json": { "schema": { "type": "object", "required": ["deleted"], "additionalProperties": false, "properties": { "deleted": { "const": true } } } } } }, "401": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" } }
       }
     },

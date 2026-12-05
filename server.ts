@@ -1,4 +1,4 @@
-// Local Node server for Budgedora (Node 22.18+, which runs TypeScript directly; built-in node:sqlite; no runtime dependencies).
+// Local Node server for Budgedora (Node 22.18+, which runs TypeScript directly; built-in node:sqlite).
 // Production runs on Cloudflare Workers (src/worker.ts); both use the same API in src/api.ts.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handleApi, snapshot, SECURITY_HEADERS } from './src/api.ts';
 import type { BackupResult } from './src/api.ts';
 import { openSqlite } from './src/sqlite-db.ts';
+import { handleMcp } from './src/mcp-http.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -61,9 +62,11 @@ async function toRequest(req: IncomingMessage): Promise<Request> {
 
 const server = http.createServer(async (req, res) => {
   const { pathname } = new URL(req.url ?? '/', 'http://localhost');
-  if (!pathname.startsWith('/api/')) return serveStatic(res, pathname);
+  if (!pathname.startsWith('/api/') && pathname !== '/mcp') return serveStatic(res, pathname);
   try {
-    const out = await handleApi(await toRequest(req), db, { ip: req.socket.remoteAddress ?? 'unknown', admins: ADMIN_EMAILS, backup: localBackup });
+    const callApi = (r: Request) => handleApi(r, db, { ip: req.socket.remoteAddress ?? 'unknown', admins: ADMIN_EMAILS, backup: localBackup });
+    // /mcp: the MCP server over HTTP, whose tools call the API in this same process (src/mcp-http.ts).
+    const out = pathname === '/mcp' ? await handleMcp(await toRequest(req), callApi) : await callApi(await toRequest(req));
     const headers = Object.fromEntries(out.headers);
     res.writeHead(out.status, headers);
     res.end(Buffer.from(await out.arrayBuffer()));

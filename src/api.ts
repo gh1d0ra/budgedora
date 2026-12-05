@@ -207,6 +207,49 @@ async function currentUser(db: Db, req: Request, admins: Set<string>): Promise<U
   return { id: row.id, email: row.email, name: row.name, currency: row.currency, isAdmin: !isDemo && admins.has(row.email.toLowerCase()), isDemo };
 }
 
+// ---------- access tokens ----------
+// For programs such as the MCP server: `Authorization: Bearer bdg_…`. A token can only read and change
+// expenses and budgets (TOKEN_ROUTES); everything about the account itself still needs a signed-in browser.
+// Only the token's SHA-256 is stored, so a database leak doesn't leak usable tokens.
+const TOKEN_PREFIX = 'bdg_';
+const MAX_TOKENS = 20;
+const TOKEN_ROUTES: [method: string, path: RegExp][] = [
+  ['GET', /^\/api\/me$/],
+  ['GET', /^\/api\/data$/],
+  ['POST', /^\/api\/expenses$/],
+  ['PUT', /^\/api\/expenses\/\d+$/],
+  ['DELETE', /^\/api\/expenses\/\d+$/],
+  ['PUT', /^\/api\/budgets$/],
+];
+export const newAccessToken = (): string => TOKEN_PREFIX + randomToken();
+
+/** The token from `Authorization: Bearer …`, or null when there is none. */
+function bearerToken(req: Request): string | null {
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '');
+  return m ? m[1] : null;
+}
+
+async function tokenUser(db: Db, token: string): Promise<User | null> {
+  if (!token.startsWith(TOKEN_PREFIX)) return null;
+  const hash = await sha256(token);
+  const row = await db.get<Pick<UserRow, 'id' | 'email' | 'name' | 'currency' | 'is_demo'> & { last_used_at: number | null }>(
+    `SELECT u.id, u.email, u.name, u.currency, u.is_demo, t.last_used_at
+     FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? AND u.deleted_at IS NULL`, hash);
+  if (!row) return null;
+  // "Last used", to the hour: one write per token per hour, not one per request.
+  if (!row.last_used_at || row.last_used_at < Date.now() - 3600e3) {
+    await db.run('UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?', Date.now(), hash);
+  }
+  // Never an admin through a token, whatever the email.
+  return { id: row.id, email: row.email, name: row.name, currency: row.currency, isAdmin: false, isDemo: !!row.is_demo };
+}
+
+interface TokenRow { id: number; name: string; created_at: string; last_used_at: number | null }
+const tokenOut = (t: TokenRow): Schemas['AccessToken'] => ({
+  id: t.id, name: t.name, createdAt: t.created_at.replace(' ', 'T') + 'Z',
+  lastUsedAt: t.last_used_at == null ? null : new Date(t.last_used_at).toISOString(),
+});
+
 /** Per-IP limit across all accounts: 30 sign-in/sign-up/reset attempts per 15 minutes. */
 async function throttleIp(db: Db, ip: string): Promise<void> {
   const since = Date.now() - 15 * 60e3;
@@ -314,6 +357,7 @@ async function route(req: Request, db: Db, ip: string, admins: Set<string>, back
       ['UPDATE users SET pass_hash = ?, failed_logins = 0, locked_until = NULL WHERE id = ?', await hashPassword(String(b.password)), row.user_id],
       ['UPDATE reset_tokens SET used_at = ? WHERE token_hash = ?', Date.now(), await sha256(String(b.token))],
       ['DELETE FROM sessions WHERE user_id = ?', row.user_id], // sign out everywhere else
+      ['DELETE FROM api_tokens WHERE user_id = ?', row.user_id], // and revoke access tokens
     ]);
     const token = await createSession(db, row.user_id);
     return json(200, { ok: true, email: row.email }, { 'Set-Cookie': sessionCookie(token, SESSION_DAYS * 86400, req) });
@@ -335,9 +379,13 @@ async function route(req: Request, db: Db, ip: string, admins: Set<string>, back
     return json(200, { ok: true }, { 'Set-Cookie': sessionCookie(token, DEMO_HOURS * 3600, req) });
   }
 
-  // Everything below requires a session.
-  const user = await currentUser(db, req, admins);
-  if (!user) return fail(401, 'Not signed in.');
+  // Everything below requires a session, or an access token for the few routes a token may use.
+  const bearer = bearerToken(req);
+  const user = bearer ? await tokenUser(db, bearer) : await currentUser(db, req, admins);
+  if (!user) return fail(401, bearer ? 'This access token is not valid. It may have been revoked.' : 'Not signed in.');
+  if (bearer && !TOKEN_ROUTES.some(([m, p]) => m === method && p.test(pathname))) {
+    return fail(403, 'Access tokens can only read and change expenses and budgets. Sign in to Budgedora for anything else.');
+  }
   const uid = user.id;
   if (user.isDemo && ((pathname === '/api/me' && method === 'PUT') || pathname === '/api/account/delete')) {
     return fail(403, 'The demo account can’t be changed or deleted. It’s removed automatically after a day.');
@@ -357,6 +405,7 @@ async function route(req: Request, db: Db, ip: string, admins: Set<string>, back
       await db.batch([
         ['UPDATE users SET pass_hash = ? WHERE id = ?', await hashPassword(String(b.newPassword)), uid],
         ['DELETE FROM sessions WHERE user_id = ? AND token <> ?', uid, current], // sign out other devices
+        ['DELETE FROM api_tokens WHERE user_id = ?', uid], // and revoke access tokens
       ]);
     }
     await db.run('UPDATE users SET name = ?, currency = ? WHERE id = ?', name, currency, uid);
@@ -372,8 +421,31 @@ async function route(req: Request, db: Db, ip: string, admins: Set<string>, back
     await db.batch([
       ["UPDATE users SET deleted_at = datetime('now') WHERE id = ?", uid],
       ['DELETE FROM sessions WHERE user_id = ?', uid],
+      ['DELETE FROM api_tokens WHERE user_id = ?', uid],
     ]);
     return json(200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0, req) });
+  }
+
+  // ----- access tokens (managed from a signed-in browser only; see TOKEN_ROUTES) -----
+  if (pathname === '/api/tokens' && method === 'GET') {
+    const rows = await db.all<TokenRow>('SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = ? ORDER BY id', uid);
+    return json(200, rows.map(tokenOut));
+  }
+  if (pathname === '/api/tokens' && method === 'POST') {
+    const b = await readBody(req);
+    const name = cleanStr(b.name, 60);
+    if (!name) return fail(400, 'Give the token a name, such as “Claude Code on my laptop”.');
+    const { n } = await one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?', uid);
+    if (n >= MAX_TOKENS) return fail(400, `You have ${MAX_TOKENS} access tokens already. Revoke one you no longer use.`);
+    const token = newAccessToken();
+    const { lastId } = await db.run('INSERT INTO api_tokens (user_id, name, token_hash) VALUES (?, ?, ?)', uid, name, await sha256(token));
+    const row = await one<TokenRow>(db, 'SELECT id, name, created_at, last_used_at FROM api_tokens WHERE id = ?', lastId);
+    return json(200, { ...tokenOut(row), lastUsedAt: null, token } satisfies Schemas['NewAccessToken']);
+  }
+  const tm = pathname.match(/^\/api\/tokens\/(\d+)$/);
+  if (tm && method === 'DELETE') {
+    const { changes } = await db.run('DELETE FROM api_tokens WHERE id = ? AND user_id = ?', Number(tm[1]), uid);
+    return changes ? json(200, { deleted: true }) : fail(404, 'No such token.');
   }
 
   // ----- admin (family admin: emails listed in ADMIN_EMAILS) -----
@@ -598,6 +670,7 @@ export async function cleanupDemos(db: Db, now = Date.now()): Promise<void> {
     [`DELETE FROM buckets WHERE user_id IN ${old}`, cutoff],
     [`DELETE FROM sessions WHERE user_id IN ${old}`, cutoff],
     [`DELETE FROM reset_tokens WHERE user_id IN ${old}`, cutoff],
+    [`DELETE FROM api_tokens WHERE user_id IN ${old}`, cutoff],
     ['DELETE FROM users WHERE is_demo = 1 AND created_at < ?', cutoff],
     ["DELETE FROM login_attempts WHERE ip LIKE 'demo:%' AND at < ?", now - 864e5],
   ]);

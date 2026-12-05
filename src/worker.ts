@@ -1,5 +1,6 @@
-// Cloudflare Worker entry: /api/* → shared API on D1, everything else → static assets in /public.
+// Cloudflare Worker entry: /api/* → shared API on D1, /mcp → MCP server, everything else → static assets in /public.
 import { handleApi, snapshot, cleanupDemos, SECURITY_HEADERS } from './api.ts';
+import { handleMcp } from './mcp-http.ts';
 import type { Db, Stmt, BackupKind, BackupResult } from './api.ts';
 
 interface Env {
@@ -90,15 +91,17 @@ function record(env: Env, request: Request, route: string, status: number, ms: n
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) {
+    if (url.pathname.startsWith('/api/') || url.pathname === '/mcp') {
       const started = Date.now();
       const stats = { queries: 0, rows: 0 };
-      const res = await handleApi(request, counted(env.DB, stats), {
+      const callApi = (req: Request) => handleApi(req, counted(env.DB, stats), {
         ip: request.headers.get('cf-connecting-ip') || 'unknown',
         admins: env.ADMIN_EMAILS || '',
         backup: (kind) => backupToKv(env, kind),
         version: env.CF_VERSION_METADATA?.id ?? 'unknown',
       });
+      // /mcp: the MCP server over HTTP, whose tools call the API within this same request (src/mcp-http.ts).
+      const res = url.pathname === '/mcp' ? await handleMcp(request, callApi) : await callApi(request);
       record(env, request, routeOf(url.pathname), res.status, Date.now() - started, stats);
       return res;
     }

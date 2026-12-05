@@ -82,6 +82,7 @@ Every query that touches user data is scoped by `user_id`. Accounts cannot see e
 ```mermaid
 erDiagram
   users ||--o{ sessions : has
+  users ||--o{ api_tokens : "may have"
   users ||--o{ buckets : owns
   users ||--o{ expenses : owns
   users ||--o{ budgets : plans
@@ -156,6 +157,7 @@ flowchart LR
 | CSRF | State-changing requests must be `application/json`, which forces a CORS preflight |
 | XSS | All user text escaped on render; CSP without inline scripts or `eval` (the amount calculator is a small parser) |
 | Account recovery | One-time reset links created by the family admin, stored only as a SHA-256 hash, valid for 24 h |
+| Programs (MCP) | Personal access tokens (`Authorization: Bearer bdg_…`), stored only as a SHA-256 hash, limited to reading data and changing expenses and budgets; served at `/mcp` ([ADR 0009](decisions/0009-remote-mcp-with-access-tokens.md)) |
 | Data loss | Soft-deleted accounts; D1 Time Travel; daily and monthly gzip snapshots in KV; weekly local export |
 
 ## Testing and delivery

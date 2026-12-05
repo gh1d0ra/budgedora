@@ -6,5 +6,5 @@
     "moduleResolution": "Bundler",
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/worker.ts", "src/api.ts"]
+  "include": ["src/worker.ts", "src/api.ts", "src/mcp-http.ts"]
 }
