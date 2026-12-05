@@ -53,3 +53,12 @@ CREATE TABLE IF NOT EXISTS budgets (
   amount INTEGER NOT NULL,      -- cents (0 = nothing expected this month)
   PRIMARY KEY (user_id, bucket_id, month)
 );
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,  -- SHA-256 of the token; the token is shown once
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);

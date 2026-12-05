@@ -80,6 +80,8 @@ reviewed before saving), CSV export/import (`date,bucket,amount,note`).
 - Account lockout: 5 wrong passwords in a row → locked 15 min, doubling on each further miss (max 24 h); reset on success.
   Plus 30 attempts / 15 min per IP across all accounts.
 - Sessions: random 256-bit tokens in HttpOnly, SameSite=Lax, Secure cookies; 60 days; password change/reset signs out other devices.
+- Access tokens for programs such as Claude (Settings → Access tokens): stored only as a hash, limited to reading data and
+  changing expenses and budgets, revoked by a password change. They sign in to the MCP server at `/mcp` ([mcp/README.md](mcp/README.md)).
 - CSRF: state-changing requests must be JSON. XSS: all user text is escaped; strict Content-Security-Policy (no inline scripts, no eval),
   plus X-Frame-Options, nosniff, HSTS, no-referrer, Permissions-Policy.
 - Password reset: the family admin creates a one-time link (24 h, only its hash is stored). Admins are listed in the
@@ -176,7 +178,9 @@ src/api.ts           the JSON API (shared by Workers and Node)
 src/api-types.ts     types generated from public/openapi.json (npm run api:types)
 src/demo.ts          made-up data for the public demo and the seed scripts
 public/openapi.json  the API contract (OpenAPI 3.1)
-src/worker.ts        Cloudflare Worker entry (D1 + static assets)
+src/worker.ts        Cloudflare Worker entry (D1 + static assets + /mcp)
+src/mcp-http.ts      the MCP server over HTTP at /mcp (access tokens)
+mcp/                 the MCP server: tools, stdio entry, smoke test and a learning guide
 src/sqlite-db.ts     node:sqlite version of the DB adapter (local server + tests)
 src/schema.sql       database schema (fresh installs)
 src/migrations/      schema changes for existing databases

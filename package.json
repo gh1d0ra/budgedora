@@ -17,9 +17,16 @@
     "cf:db:init": "wrangler d1 execute budgedora --remote --file=src/schema.sql",
     "deploy": "wrangler deploy",
     "api:types": "npx -y openapi-typescript@7.13.0 public/openapi.json -o src/api-types.ts",
-    "api:check": "npm run api:types && git diff --exit-code -- src/api-types.ts"
+    "api:check": "npm run api:types && git diff --exit-code -- src/api-types.ts",
+    "mcp": "node mcp/server.ts",
+    "mcp:smoke": "node mcp/smoke-test.ts",
+    "mcp:inspect": "npx -y @modelcontextprotocol/inspector node mcp/server.ts"
   },
   "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261128.1",
     "@playwright/test": "^1.65.1",

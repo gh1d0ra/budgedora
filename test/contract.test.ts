@@ -29,11 +29,12 @@ const operations = Object.entries<any>(spec.paths).flatMap(([template, item]) =>
 const exercised = new Set<string>();
 
 /** A client like test/helpers.ts, but every response is checked against the spec. */
-function contractClient(db: Db, ip = '10.1.0.1') {
+function contractClient(db: Db, ip = '10.1.0.1', bearer = '') {
   let cookie = '';
   return async (method: string, url: string, body?: unknown): Promise<{ status: number; body: any }> => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (cookie) headers.cookie = cookie;
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
     const res = await handleApi(new Request(`http://localhost${url}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), db, { ip, admins: 'admin@example.test', backup: async () => ({ key: 'manual/x.json.gz', users: 1, expenses: 0, bytes: 10, takenAt: new Date().toISOString() }) });
     const set = res.headers.get('set-cookie');
     if (set) cookie = set.split(';')[0].endsWith('=') ? '' : set.split(';')[0];
@@ -92,6 +93,23 @@ test('every response matches openapi.json, across a full session', async () => {
   assert.deepEqual((await ana('DELETE', `/api/buckets/${bucket.id}`)).body, { archived: true });
   const empty = (await ana('POST', '/api/buckets', { name: 'Empty' })).body;
   assert.deepEqual((await ana('DELETE', `/api/buckets/${empty.id}`)).body, { deleted: true });
+
+  // Access tokens: managed from the browser session, used by a program with no cookie.
+  const created = (await ana('POST', '/api/tokens', { name: 'Claude Code' })).body;
+  assert.equal((await ana('POST', '/api/tokens', { name: '' })).status, 400);
+  await ana('GET', '/api/tokens');
+  const prog = contractClient(db, '10.1.0.6', created.token);
+  await prog('GET', '/api/me');
+  await prog('GET', '/api/data');
+  const viaToken = (await prog('POST', '/api/expenses', { amount: 2, date: '2026-03-06', bucketId: groceries })).body;
+  await prog('PUT', `/api/expenses/${viaToken.id}`, { note: 'via token' });
+  await prog('PUT', '/api/budgets', { month: '2026-03', items: [{ bucketId: groceries, amount: null }] });
+  await prog('DELETE', `/api/expenses/${viaToken.id}`);
+  assert.equal((await prog('GET', '/api/tokens')).status, 403);
+  assert.equal((await prog('PUT', '/api/me', { name: 'x' })).status, 403);
+  await ana('DELETE', `/api/tokens/${created.id}`);
+  assert.equal((await ana('DELETE', `/api/tokens/${created.id}`)).status, 404);
+  assert.equal((await prog('GET', '/api/me')).status, 401);
 
   assert.equal((await ana('GET', '/api/admin/users')).status, 403);
   const users = (await admin('GET', '/api/admin/users')).body;

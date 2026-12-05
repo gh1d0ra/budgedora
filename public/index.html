@@ -229,6 +229,17 @@
           <b>CSV:</b> columns <code>date,bucket,amount,note</code> (date as YYYY-MM-DD). Unknown buckets are created automatically.</p>
         </div>
 
+        <div class="card" id="tokensCard">
+          <h3>🤖 Access tokens</h3>
+          <p class="muted small">Let a program such as Claude read your spending and add or change expenses and budgets, through Budgedora's <b>MCP server</b> at <code id="mcpUrl">/mcp</code>. A token can't see or change your account, password or other tokens. Changing your password revokes every token.</p>
+          <div class="table-wrap"><table class="tbl" id="tokenTable"></table></div>
+          <form id="tokenForm" class="row gap wrap">
+            <input name="name" maxlength="60" placeholder="Name, e.g. Claude Code on my laptop" aria-label="Token name" required>
+            <button class="btn primary" type="submit">Create token</button>
+          </form>
+          <div id="newTokenBox" class="reset-link" hidden></div>
+        </div>
+
         <div class="card" id="adminCard" hidden>
           <div class="card-head"><h3>👑 Family accounts</h3><button class="link" id="adminRefresh" type="button">Refresh</button></div>
           <p class="muted small">You're the family admin. Create one-time password-reset links (valid 24 h), unlock locked accounts, or restore deleted ones. You can't see anyone's expenses.</p>

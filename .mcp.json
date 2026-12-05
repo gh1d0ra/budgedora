@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "budgedora": {
+      "command": "node",
+      "args": ["mcp/server.ts"],
+      "env": {
+        "BUDGEDORA_URL": "${BUDGEDORA_URL:-http://localhost:3000}"
+      }
+    }
+  }
+}
