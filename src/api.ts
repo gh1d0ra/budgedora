@@ -104,10 +104,10 @@ export const SECURITY_HEADERS: Record<string, string> = {
 // ---------- crypto ----------
 const enc = new TextEncoder();
 const toHex = (buf: ArrayBuffer | Uint8Array): string => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-const fromHex = (hex: string): Uint8Array => new Uint8Array((hex.match(/../g) ?? []).map((h) => parseInt(h, 16)));
+const fromHex = (hex: string): Uint8Array<ArrayBuffer> => new Uint8Array((hex.match(/../g) ?? []).map((h) => parseInt(h, 16)));
 const sha256 = async (s: string): Promise<string> => toHex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
 
-async function pbkdf2(password: string, salt: Uint8Array, iter: number): Promise<ArrayBuffer> {
+async function pbkdf2(password: string, salt: Uint8Array<ArrayBuffer>, iter: number): Promise<ArrayBuffer> {
   const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
   return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, key, 256);
 }
