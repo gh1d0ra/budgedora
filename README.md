@@ -13,6 +13,11 @@ with 3 years of made-up spending (deleted after a day). API docs: [`openapi.json
 |---|---|---|---|
 | ![Add an expense](docs/screenshots/add.png) | ![Statement import review](docs/screenshots/import.png) | ![Plain-English question](docs/screenshots/ask.png) | ![Reports](docs/screenshots/reports.png) |
 
+<p align="center"><img src="docs/screenshots/sign-in.png" alt="Sign-in page with the Try the demo button" width="640"></p>
+
+**Tech stack:** TypeScript · Cloudflare Workers · D1 (SQLite) · KV · Node.js 22+ (`node:sqlite`) · vanilla JS front end ·
+OpenAPI 3.1 · `node:test` · Playwright · k6 · GitHub Actions · Terraform · MCP (Model Context Protocol)
+
 ## How it's built
 
 - **Serverless:** a TypeScript API on **Cloudflare Workers**, with **D1** (SQLite) for data, **KV** for backups and a **cron trigger** for daily snapshots.
@@ -27,9 +32,46 @@ with 3 years of made-up spending (deleted after a day). API docs: [`openapi.json
 - **Infrastructure as code:** Terraform for D1 and KV (existing resources imported); Wrangler for the code.
 - **Security:** PBKDF2 passwords, lockout and per-IP throttling, HttpOnly sessions, a JSON-only CSRF guard, and a strict CSP with no `eval`.
 - **Tested and shipped by CI:**
-  - 66 unit, API, contract and demo tests (`node:test`) and Playwright browser tests on desktop and phone sizes, plus a k6 load test;
+  - 70+ unit, API, contract and demo tests (`node:test`) and Playwright browser tests on desktop and phone sizes, plus a k6 load test;
   - GitHub Actions runs the type check, tests, spec check and a Worker build on every push, then releases `main` gradually.
 - **No front-end framework:** vanilla JS with no build step. Server-side TypeScript runs directly on Node 22.18+ by stripping the types.
+
+## Architecture
+
+```
+Browser (vanilla JS SPA; bank statements parsed in the browser)
+   │  JSON over HTTPS, HttpOnly session cookie
+   ▼
+Cloudflare Worker  src/worker.ts   security headers, metrics, daily cron
+   ├── /api/*  → handleApi(Request, Db)   src/api.ts  ──► D1 (SQLite)
+   ├── /mcp    → MCP server               src/mcp-http.ts (access tokens)
+   └── else    → static assets            public/
+Cron 04:17 UTC → gzip snapshot of D1 ──► KV (backups)
+```
+
+- **`src/api.ts`** is the whole JSON API: a pure `(Request, Db) → Response` function. It runs unchanged on the Worker
+  (D1 adapter) and on the local Node server and in tests (`src/sqlite-db.ts`, `node:sqlite`).
+- **`src/worker.ts`** is the production entry point: routing, security headers, Analytics Engine metrics and the backup cron.
+- **`public/`** is the single-page app: `statements.js` parses bank files locally, `smart.js` answers plain-English questions.
+- **`mcp/`** and **`src/mcp-http.ts`** expose expenses and budgets to AI assistants over the Model Context Protocol.
+
+### Database design
+
+SQLite (Cloudflare D1 in production). Money is stored as integer cents, and every query on user data is scoped by `user_id`.
+
+| Table | Key columns | Relations |
+|---|---|---|
+| `users` | `id`, `email` (unique, case-insensitive), `pass_hash` (PBKDF2), `failed_logins`, `locked_until`, `deleted_at` (soft delete), `is_demo` | — |
+| `sessions` | `token`, `user_id`, `expires_at` | → `users` |
+| `buckets` | `id`, `user_id`, `name`, `icon`, `color`, `monthly_budget`, `sort`, `archived` | → `users` |
+| `expenses` | `id`, `user_id`, `bucket_id`, `amount` (cents; negative = refund), `date`, `note` | → `users`, `buckets` |
+| `budgets` | PK (`user_id`, `bucket_id`, `month`), `amount` | → `users`, `buckets` (per-month override) |
+| `api_tokens` | `id`, `user_id`, `name`, `token_hash` (SHA-256), `last_used_at` | → `users` |
+| `reset_tokens` | `token_hash`, `user_id`, `expires_at`, `used_at` | → `users` |
+| `login_attempts` | `ip`, `at` | standalone (per-IP throttling) |
+
+Schema: [`src/schema.sql`](src/schema.sql); changes ship as numbered files in [`src/migrations/`](src/migrations/).
+An ER diagram is in the [architecture overview](docs/architecture.md#data-model).
 
 Read more: [architecture overview](docs/architecture.md) (diagrams, data model, request flow),
 [design decisions](docs/decisions/), [releases](docs/release.md), [observability](docs/observability.md) and the [threat model](docs/threat-model.md).
@@ -94,7 +136,7 @@ reviewed before saving), CSV export/import (`date,bucket,amount,note`).
 1. **Cloudflare D1 Time Travel** — point-in-time restore of the whole database (built in).
 2. **Daily snapshots in KV** (cron 04:17 UTC): `daily/…` kept 35 days, `monthly/…` forever; admin "Back up now" → `manual/…` kept 180 days.
 3. **Weekly export to this PC** — `scripts/install-backup-task.ps1` registers a Windows task (Sundays 8 PM) running
-   `scripts/backup-local.ps1` → `DocumentsBudgedora Backupsudgedora-YYYY-MM-DD.sql` (newest 52 kept).
+   `scripts/backup-local.ps1` → `Documents\Budgedora Backups\budgedora-YYYY-MM-DD.sql` (newest 52 kept).
 
 Restore from a snapshot (upserts; `--user` restores just one account):
 
@@ -148,6 +190,16 @@ pull requests get a preview link. Both need the `CLOUDFLARE_API_TOKEN` and `CLOU
 are skipped with a notice until they're added. See [docs/release.md](docs/release.md).
 
 Environment variables: `PORT` (default 3000), `DATA_DIR` (default `./data`, where `budgedora.db` lives).
+
+## Deployment
+
+- **CI/CD:** GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The `deploy` job runs only on pushes to
+  `main`, and only after the type check, unit/contract tests, Worker build and Playwright tests have passed.
+- **Release:** `scripts/release.ts` applies D1 migrations, uploads the new version, smoke-tests it, sends it 10% of traffic,
+  then promotes it to 100% or rolls back.
+- **GitHub repository secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+- **Cloudflare Worker secret:** `ADMIN_EMAILS` (`npx wrangler secret put ADMIN_EMAILS`).
+- **Manual deploy:** `npm run deploy` (all at once) or `node scripts/release.ts` (gradual, same as CI).
 
 ## Production: Cloudflare Workers + D1
 
